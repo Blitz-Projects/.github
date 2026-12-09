@@ -11,18 +11,49 @@ jobs:
   build:
     runs-on: ${{ inputs.runner }}
     env:
-      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_GHA_ENABLED: 'false'
+      SCCACHE_CACHE_SIZE: 2G
       SOURCE: ${{ inputs.source }}
       PRESET: ${{ inputs.preset }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: {persist-credentials: false}
-      - uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libpq-dev
-      - name: Configure, build and run CTest
+      - name: Identify compiler and build directory
+        id: build
+        shell: python
+        run: |
+          import hashlib, os, subprocess
+          from pathlib import Path
+          compiler = "cl" if os.environ["RUNNER_OS"] == "Windows" else "g++-14"
+          info = subprocess.run([compiler], capture_output=True).stderr if compiler == "cl" else subprocess.check_output([compiler, "--version"])
+          identity = hashlib.sha256(info + os.environ.get("ImageVersion", "").encode()).hexdigest()[:16]
+          preset = os.environ.get("PRESET") or "ci"
+          with open(os.environ["GITHUB_ENV"], "a") as environment:
+              print(f"SCCACHE_DIR={Path(os.environ['RUNNER_TEMP']) / 'blitz-sccache'}", file=environment)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"compiler={identity}", file=output)
+              print(f"directory={Path(os.environ['SOURCE']).as_posix()}/build/{preset}", file=output)
+              print(f"parallel={os.cpu_count() or 2}", file=output)
+      - name: Restore dependency sources
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ steps.build.outputs.directory }}/_deps/*-src
+            ${{ steps.build.outputs.directory }}/_deps/*-subbuild
+          key: cpp-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.source }}-${{ inputs.preset }}-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/CMakePresets.json') }}
+      - name: Restore compiler cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: cpp-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build.outputs.compiler }}-${{ inputs.source }}-${{ inputs.preset }}-${{ github.sha }}
+          restore-keys: |
+            cpp-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build.outputs.compiler }}-${{ inputs.source }}-${{ inputs.preset }}-
+      - uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: Configure CMake
         shell: bash
         run: |
           set -euo pipefail
@@ -32,10 +63,20 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then export CC=gcc-14 CXX=g++-14; fi
           if [[ -n "$PRESET" ]]; then
             cmake --preset "$PRESET" "${options[@]}"
-            cmake --build --preset "$PRESET" --parallel 2
-            ctest --preset "$PRESET" --output-on-failure --no-tests=error
           else
             cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug "${options[@]}"
-            cmake --build build/ci --parallel 2
-            ctest --test-dir build/ci --output-on-failure --no-tests=error
           fi
+      - name: Build
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.directory }}
+          PARALLEL: ${{ steps.build.outputs.parallel }}
+        run: cmake --build "$BUILD_DIR" --parallel "$PARALLEL"
+      - name: Run CTest
+        shell: bash
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.directory }}
+        run: ctest --test-dir "$BUILD_DIR" --output-on-failure --no-tests=error
+      - name: Compiler cache statistics
+        if: always()
+        run: sccache --show-stats
