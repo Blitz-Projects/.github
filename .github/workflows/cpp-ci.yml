@@ -39,20 +39,20 @@ jobs:
               print(f"directory={Path(os.environ['SOURCE']).as_posix()}/build/{preset}", file=output)
               print(f"parallel={os.cpu_count() or 2}", file=output)
       - name: Restore dependency sources
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.build.outputs.directory }}/_deps/*-src
             ${{ steps.build.outputs.directory }}/_deps/*-subbuild
           key: cpp-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.source }}-${{ inputs.preset }}-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/CMakePresets.json') }}
       - name: Restore compiler cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCCACHE_DIR }}
           key: cpp-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build.outputs.compiler }}-${{ inputs.source }}-${{ inputs.preset }}-${{ github.sha }}
           restore-keys: |
             cpp-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.build.outputs.compiler }}-${{ inputs.source }}-${{ inputs.preset }}-
-      - uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure CMake
         shell: bash
         run: |
