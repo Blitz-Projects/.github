@@ -1,0 +1,7 @@
+{
+  "name": "Blitz .NET CI",
+  "description": "Build and run tracked .NET test projects using the Blitz shared workflow.",
+  "categories": [
+    "C#"
+  ]
+}

@@ -1,0 +1,83 @@
+name: Prepare subtree pull requests
+on:
+  workflow_call:
+    inputs:
+      direction: {type: string, required: true}
+      app-client-id: {type: string, required: true}
+      ci-workflow: {type: string, default: ci.yml}
+    secrets:
+      app-private-key: {required: true}
+permissions: {contents: read, actions: read}
+jobs:
+  discover:
+    if: github.repository == 'Blitz-Projects/Blitz' && github.ref_name == github.event.repository.default_branch && contains(fromJSON('["schedule","workflow_dispatch","workflow_run","push"]'), github.event_name)
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.config.outputs.matrix }}
+      head: ${{ steps.config.outputs.head }}
+      ready: ${{ steps.config.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: config
+        env:
+          DIRECTION: ${{ inputs.direction }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(python3 -B tools/python/subtree_pr.py matrix)" >> "$GITHUB_OUTPUT"
+          case "$DIRECTION" in
+            import) ready=true ;;
+            export)
+              count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$CI_WORKFLOW/runs" -f event=push -f branch="$BASE" -f head_sha="$head" -f status=success --jq .total_count)
+              if (( count > 0 )); then ready=true; else ready=false; echo 'Waiting for successful CI on the current monorepo commit.'; fi ;;
+            *) exit 2 ;;
+          esac
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+  propose:
+    needs: discover
+    if: needs.discover.outputs.ready == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    concurrency:
+      group: subtree-${{ github.repository }}-${{ matrix.module }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.discover.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: bot
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: Blitz-Projects
+          repositories: |
+            Blitz
+            ${{ matrix.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose changes
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          MODULE: ${{ matrix.module }}
+          DIRECTION: ${{ inputs.direction }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git switch -C "$BASE" HEAD
+          git config --global user.name 'Blitz Sync Bot'
+          git config --global user.email 'blitz-sync-bot[bot]@users.noreply.github.com'
+          python3 -B tools/python/subtree_pr.py "$DIRECTION" --module "$MODULE"

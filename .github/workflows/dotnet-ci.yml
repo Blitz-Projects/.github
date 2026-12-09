@@ -1,0 +1,44 @@
+name: .NET CI
+on:
+  workflow_call:
+    inputs:
+      dotnet-version: {type: string, default: '10.0.x'}
+      project: {type: string, description: 'Optional project path. Otherwise discover tracked *Tests.csproj files.'}
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+      - name: Build and run tests
+        shell: python
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          import os, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          projects = [os.environ["PROJECT"]] if os.environ["PROJECT"] else sorted(p for p in files if p.endswith("Tests.csproj"))
+          if not projects:
+              raise SystemExit("No test projects found")
+          for project in projects:
+              if not Path(project).is_file():
+                  raise SystemExit(f"Missing project: {project}")
+              root = ET.parse(project).getroot()
+              is_console = root.findtext(".//OutputType", "").lower() == "exe"
+              is_test = any("test.sdk" in node.get("Include", "").lower() for node in root.iter("PackageReference"))
+              if is_console and not is_test:
+                  subprocess.run(["dotnet", "run", "--project", project, "-c", "Release"], check=True)
+              else:
+                  subprocess.run(["dotnet", "test", project, "-c", "Release", "--logger", "trx"], check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: dotnet-test-results
+          path: '**/TestResults/*.trx'
+          if-no-files-found: ignore

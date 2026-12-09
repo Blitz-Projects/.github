@@ -1,0 +1,33 @@
+name: Frontend CI
+on:
+  workflow_call:
+    inputs:
+      node-version: {type: string, default: '24'}
+      directory: {type: string, description: 'Optional npm project directory'}
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
+      - name: Check, test and build tracked npm projects
+        shell: python
+        env:
+          DIRECTORY: ${{ inputs.directory }}
+        run: |
+          import os, subprocess
+          from pathlib import Path
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          dirs = [Path(os.environ["DIRECTORY"])] if os.environ["DIRECTORY"] else [Path(p).parent for p in files if Path(p).name == "package.json"]
+          if not dirs:
+              raise SystemExit("No npm projects found")
+          for directory in dirs:
+              locked = (directory / "package-lock.json").is_file() or (directory / "npm-shrinkwrap.json").is_file()
+              subprocess.run(["npm", "ci" if locked else "install", "--no-audit", "--no-fund"], cwd=directory, check=True)
+              for args in (["run", "check", "--if-present"], ["test", "--if-present"], ["run", "build"]):
+                  subprocess.run(["npm", *args], cwd=directory, check=True)

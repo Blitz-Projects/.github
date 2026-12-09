@@ -1,0 +1,28 @@
+name: Nightly integration tests
+on:
+  workflow_call:
+    inputs:
+      script: {type: string, required: true}
+permissions: {contents: read}
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17
+        env: {POSTGRES_DB: blitz_test, POSTGRES_PASSWORD: ci}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false, fetch-depth: 0}
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-14 libpq-dev libssl-dev ninja-build swig
+      - name: Run integration suite
+        env:
+          SCRIPT: ${{ inputs.script }}
+          BLITZ_TEST_PG_CONNINFO: host=127.0.0.1 port=5432 dbname=blitz_test user=postgres password=ci
+          CC: gcc-14
+          CXX: g++-14
+        run: python3 "$SCRIPT"

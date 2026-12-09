@@ -1,0 +1,41 @@
+name: CMake CI
+on:
+  workflow_call:
+    inputs:
+      runner: {type: string, default: ubuntu-24.04}
+      source: {type: string, default: '.'}
+      preset: {type: string}
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      SOURCE: ${{ inputs.source }}
+      PRESET: ${{ inputs.preset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {persist-credentials: false}
+      - uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        if: runner.os == 'Windows'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libpq-dev
+      - name: Configure, build and run CTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          options=(-DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_C_COMPILER_LAUNCHER=sccache)
+          if [[ "$RUNNER_OS" == Windows ]]; then options+=(-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded); fi
+          if [[ "$RUNNER_OS" == Linux ]]; then export CC=gcc-14 CXX=g++-14; fi
+          if [[ -n "$PRESET" ]]; then
+            cmake --preset "$PRESET" "${options[@]}"
+            cmake --build --preset "$PRESET" --parallel 2
+            ctest --preset "$PRESET" --output-on-failure --no-tests=error
+          else
+            cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug "${options[@]}"
+            cmake --build build/ci --parallel 2
+            ctest --test-dir build/ci --output-on-failure --no-tests=error
+          fi

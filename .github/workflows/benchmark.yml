@@ -1,0 +1,64 @@
+name: BenchmarkDotNet regression check
+on:
+  workflow_call:
+    inputs:
+      project: {type: string, required: true}
+      baseline: {type: string, required: true}
+      threshold: {type: number, default: 1.25}
+permissions: {contents: read}
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {path: candidate, persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: baseline
+          ref: ${{ inputs.baseline }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with: {dotnet-version: '10.0.x'}
+      - name: Measure both revisions on this runner
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          set -euo pipefail
+          for revision in baseline candidate; do
+            (cd "$revision" && dotnet run -c Release --project "$PROJECT" -- --filter '*' --job short --exporters json --artifacts "$GITHUB_WORKSPACE/results/$revision")
+          done
+      - name: Compare common benchmark means
+        shell: python
+        env:
+          LIMIT: ${{ inputs.threshold }}
+        run: |
+          import json, os
+          from pathlib import Path
+          def means(revision):
+              values = {}
+              for path in (Path("results") / revision).rglob("*-report-full*.json"):
+                  for b in json.loads(path.read_text(encoding="utf-8-sig"))["Benchmarks"]:
+                      values[b["FullName"]] = b["Statistics"]["Mean"]
+              if not values:
+                  raise SystemExit(f"No measurements for {revision}")
+              return values
+          old, new = means("baseline"), means("candidate")
+          common = old.keys() & new.keys()
+          if not common:
+              raise SystemExit("No comparable benchmark cases")
+          slow = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              for case in sorted(common):
+                  ratio = new[case] / old[case]
+                  print(f"- {case}: {ratio:.2f}× baseline", file=summary)
+                  if ratio > float(os.environ["LIMIT"]):
+                      slow.append(case)
+          if slow:
+              raise SystemExit("Regression: " + ", ".join(slow))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: benchmark-results
+          path: results/
+          retention-days: 30
